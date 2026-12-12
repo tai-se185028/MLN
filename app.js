@@ -29,9 +29,10 @@ const questionKey = id => state.courseId === 'mln111' ? String(id) : `${state.co
 const normText = (s = '') => String(s).toLowerCase().trim().replace(/\s+/g, ' ');
 const questionSignature = q => `${normText(q.question)}||${(q.options || []).map(normText).join('|')}`;
 const allQuestions = (courseData = data, courseId = state.courseId) => courseData.exams.flatMap(exam => exam.questions.map(q => ({ ...q, examId: exam.id, courseId })));
+const DEDUP_MIXED_COURSES = new Set(['prm393', 'ite302c']);
 const mixedQuestions = (courseData = data, courseId = state.courseId) => {
   const all = allQuestions(courseData, courseId);
-  if (courseId !== 'prm393') return all;
+  if (!DEDUP_MIXED_COURSES.has(courseId)) return all;
   const seen = new Map();
   for (const q of all) {
     const sig = questionSignature(q);
@@ -165,7 +166,7 @@ function configModal(examId, forceNew = false) {
           sq.correctAnswers = src.correctAnswers;
         }
       });
-      if (exam.id === 'mixed' && state.courseId === 'prm393') {
+      if (exam.id === 'mixed' && DEDUP_MIXED_COURSES.has(state.courseId)) {
         const orderMap = new Map(exam.questions.map((q, idx) => [questionSignature(q), idx]));
         const seen = new Set();
         saved.questions = saved.questions.filter(sq => {
@@ -559,7 +560,12 @@ async function init() {
   });
   document.body.classList.toggle('dark', read(STORAGE.theme, false));
   try {
-    const sources = { mln111: 'questions.json', mln122: 'questions-mln122.json', prm393: 'questions-prm393.json' };
+    const sources = {
+      mln111: 'questions.json',
+      mln122: 'questions-mln122.json',
+      prm393: 'questions-prm393.json',
+      ite302c: 'questions-ite302c.json'
+    };
     const responses = await Promise.all(Object.values(sources).map(url => fetch(url)));
     const failed = responses.filter(res => !res.ok);
     if (failed.length) throw new Error(`HTTP ${failed.map(res => `${res.status} ${res.url}`).join(', ')}`);
