@@ -2,6 +2,7 @@ const STORAGE = {
   attempts: 'mln111_attempts_v4',
   sessions: 'mln111_sessions_v4',
   wrong: 'mln111_wrong_v4',
+  done: 'mln111_done_v1',
   theme: 'mln111_theme_v1'
 };
 
@@ -45,6 +46,41 @@ const mixedQuestions = (courseData = data, courseId = state.courseId) => {
   return [...seen.values()];
 };
 const isWrongQuestion = (wrongStore, q) => (q.duplicateIds || [q.id]).some(id => wrongStore[questionKey(id)]);
+const getDoneQuestionsSet = (courseId = state.courseId) => {
+  const keyFn = id => courseId === 'mln111' ? String(id) : `${courseId}:${id}`;
+  const doneStore = read(STORAGE.done, {});
+  const doneKeys = new Set(Object.keys(doneStore));
+  const doneSigs = new Set();
+  const sessions = read(STORAGE.sessions, {});
+  Object.entries(sessions).forEach(([sessKey, sess]) => {
+    if (!sess || !Array.isArray(sess.questions) || !sess.answers) return;
+    const sessCourseId = sess.courseId || (sessKey.startsWith('exam-') ? 'mln111' : sessKey.split('-exam-')[0]);
+    if (sessCourseId !== courseId) return;
+    sess.questions.forEach(sq => {
+      if (sess.prefilled?.[sq.id]) return;
+      if (isQuestionAnswered(sq, sess.answers[sq.id])) {
+        (sq.duplicateIds || [sq.id]).forEach(id => doneKeys.add(keyFn(id)));
+        doneSigs.add(questionSignature(sq));
+      }
+    });
+  });
+  return { doneKeys, doneSigs };
+};
+const isDoneQuestion = (doneSet, q, courseId = state.courseId) => {
+  const keyFn = id => courseId === 'mln111' ? String(id) : `${courseId}:${id}`;
+  if ((q.duplicateIds || [q.id]).some(id => doneSet.doneKeys.has(keyFn(id)))) return true;
+  return doneSet.doneSigs.has(questionSignature(q));
+};
+const markQuestionDone = (q, courseId = state.courseId) => {
+  if (!q) return;
+  const keyFn = id => courseId === 'mln111' ? String(id) : `${courseId}:${id}`;
+  const doneStore = read(STORAGE.done, {});
+  const now = Date.now();
+  (q.duplicateIds || [q.id]).forEach(id => {
+    doneStore[keyFn(id)] = { lastDoneAt: now };
+  });
+  write(STORAGE.done, doneStore);
+};
 const isMulti = q => Array.isArray(q.correctAnswers) && q.correctAnswers.length > 1;
 const knownQuestion = q => Number.isInteger(q.correctAnswer) || isMulti(q) || (q.variant && Number.isInteger(q.variant.correctAnswer));
 const selectedIndexes = answer => Array.isArray(answer) ? answer : (Number.isInteger(answer) ? [answer] : []);
@@ -193,6 +229,9 @@ function configModal(examId, forceNew = false) {
   state.configMode = 'study';
   const wrongStore = read(STORAGE.wrong, {});
   const wrongCount = exam.questions.filter(q => isWrongQuestion(wrongStore, q)).length;
+  const doneSet = getDoneQuestionsSet();
+  const doneCount = exam.questions.filter(q => isDoneQuestion(doneSet, q)).length;
+  const unansweredCount = exam.questions.length - doneCount;
   app.insertAdjacentHTML('beforeend', `<div class="modal-backdrop" data-modal>
     <section class="modal" role="dialog" aria-modal="true" aria-labelledby="setup-title">
       <div class="modal-head"><div><h2 id="setup-title">${esc(exam.title)}</h2><p>Chọn cách bạn muốn bắt đầu lượt này.</p></div><button class="icon-btn" data-action="close-modal">×</button></div>
@@ -202,6 +241,7 @@ function configModal(examId, forceNew = false) {
       </div>
       ${exam.id === 'mixed' ? `<div class="field"><label for="question-count">Số câu trong lượt</label><select id="question-count">
         ${[exam.questions.length, 10, 20, 30, 50, 100].filter((n, i, a) => n <= exam.questions.length && a.indexOf(n) === i).map(n => `<option value="${n}">${n === exam.questions.length ? `Toàn bộ ${exam.questions.length} câu (theo thứ tự)` : `${n} câu ngẫu nhiên`}</option>`).join('')}
+        <option value="unanswered" ${unansweredCount ? '' : 'disabled'}>Những câu chưa làm (còn ${unansweredCount}/${exam.questions.length} câu)</option>
         <option value="wrong" ${wrongCount ? '' : 'disabled'}>Chỉ câu từng làm sai (${wrongCount})</option>
       </select></div>` : ''}
       <div class="switch-row"><div><strong>Trộn thứ tự câu hỏi</strong><small>Mỗi lượt có thứ tự khác nhau</small></div><label class="switch"><input id="shuffle-questions" type="checkbox"><span class="slider"></span></label></div>
@@ -217,10 +257,11 @@ function createSession() {
   const countEl = document.querySelector('#question-count');
   const shuffleQuestions = document.querySelector('#shuffle-questions').checked;
   const shuffleOptions = document.querySelector('#shuffle-options').checked;
+  const isUnansweredMode = exam.id === 'mixed' && countEl?.value === 'unanswered';
   if (exam.id === 'mixed' && countEl?.value === 'wrong') {
     const wrongIds = read(STORAGE.wrong, {});
     questions = questions.filter(q => isWrongQuestion(wrongIds, q));
-  } else if (exam.id === 'mixed') {
+  } else if (exam.id === 'mixed' && !isUnansweredMode) {
     const limit = Math.min(Number(countEl.value), questions.length);
     if (limit < questions.length) {
       questions = shuffle(questions).slice(0, limit);
@@ -252,10 +293,34 @@ function createSession() {
       explanation: q.explanation || null, needsReview: q.needsReview
     };
   });
+  const answers = {};
+  const revealed = {};
+  const prefilled = {};
+  let initialCurrent = 0;
+  if (isUnansweredMode) {
+    const doneSet = getDoneQuestionsSet();
+    prepared.forEach(q => {
+      if (!isDoneQuestion(doneSet, q)) return;
+      prefilled[q.id] = true;
+      revealed[q.id] = true;
+      if (q.variant) {
+        answers[q.id] = {
+          main: Number.isInteger(q.correctAnswer) ? q.correctAnswer : undefined,
+          variant: Number.isInteger(q.variant.correctAnswer) ? q.variant.correctAnswer : undefined
+        };
+      } else if (isMulti(q)) {
+        answers[q.id] = [...q.correctAnswers];
+      } else if (Number.isInteger(q.correctAnswer)) {
+        answers[q.id] = q.correctAnswer;
+      }
+    });
+    const firstUnanswered = prepared.findIndex(q => !prefilled[q.id]);
+    if (firstUnanswered >= 0) initialCurrent = firstUnanswered;
+  }
   state.session = {
     id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
     examId: exam.id, courseId: state.courseId, title: exam.title, mode: state.configMode, questions: prepared,
-    questionOrder: prepared.map(q => q.id), answers: {}, flags: {}, revealed: {}, current: 0,
+    questionOrder: prepared.map(q => q.id), answers, flags: {}, revealed, prefilled, current: initialCurrent,
     shuffleQuestions, submitted: false, createdAt: Date.now(), updatedAt: Date.now()
   };
   saveSession();
@@ -290,7 +355,7 @@ function renderQuiz() {
   window.QuestionComponent.render(state.session);
 }
 
-function feedback(q, rawAns, reveal) {
+function feedback(q, rawAns, reveal, isPrefilled = false) {
   if (!reveal) return '';
   const explanation = q.explanation ? `<div class="explanation"><strong>Giải thích từ tài liệu:</strong><br>${esc(q.explanation)}</div>` : '';
 
@@ -300,7 +365,7 @@ function feedback(q, rawAns, reveal) {
     const isVarGood = norm.variant === q.variant.correctAnswer;
     const allGood = isMainGood && isVarGood;
     return `<div class="feedback ${allGood ? 'good' : 'bad'}">
-      <div><strong>${allGood ? '🎉 Chính xác cả 2 phần!' : '⚠️ Kết quả trả lời:'}</strong></div>
+      <div><strong>${isPrefilled ? '✓ Đã làm trước đó (hiển thị đáp án đúng):' : (allGood ? '🎉 Chính xác cả 2 phần!' : '⚠️ Kết quả trả lời:')}</strong></div>
       <div class="feedback-part">
         <span class="fb-tag ${isMainGood ? 'fb-good' : 'fb-bad'}">${isMainGood ? '✓ Phần 1 (Câu chính): Đúng' : '✗ Phần 1 (Câu chính): Chưa đúng'}</span>
         ${!isMainGood ? `<div class="fb-ans">Đáp án đúng: <strong>${String.fromCharCode(65 + q.correctAnswer)}. ${esc(q.options[q.correctAnswer])}</strong></div>` : ''}
@@ -317,6 +382,7 @@ function feedback(q, rawAns, reveal) {
   const selected = selectedIndexes(rawAns);
   const correctIndexes = isMulti(q) ? q.correctAnswers : [q.correctAnswer];
   const correctText = correctIndexes.map(index => `${String.fromCharCode(65 + index)}. ${esc(q.options[index])}`).join('<br>');
+  if (isPrefilled) return `<div class="feedback good"><strong>Đã làm trước đó!</strong> Đáp án đúng đã được hiển thị sẵn.${explanation}</div>`;
   if (isCorrectAnswer(q, selected)) return `<div class="feedback good"><strong>Chính xác!</strong> Bạn đã chọn đúng.${explanation}</div>`;
   return `<div class="feedback bad"><strong>Chưa đúng.</strong><br>Đáp án đúng:<br>${correctText}${explanation}</div>`;
 }
@@ -324,7 +390,7 @@ function feedback(q, rawAns, reveal) {
 function answerQuestion(index, isVariant = false) {
   const s = state.session;
   const q = s.questions[s.current];
-  if (s.submitted || (s.mode === 'study' && s.revealed?.[q.id])) return;
+  if (s.submitted || s.prefilled?.[q.id] || (s.mode === 'study' && s.revealed?.[q.id])) return;
 
   if (!q.variant) {
     if (isMulti(q)) {
@@ -342,6 +408,9 @@ function answerQuestion(index, isVariant = false) {
       current.variant = index;
     }
     s.answers[q.id] = current;
+  }
+  if (isQuestionAnswered(q, s.answers[q.id])) {
+    markQuestionDone(q);
   }
   saveSession();
   SidebarComponent.updateQuestionStatus(s.current, s);
@@ -388,6 +457,10 @@ function submitQuiz() {
   const wrong = read(STORAGE.wrong, {});
   s.result.wrongItems.forEach(item => { wrong[questionKey(item.q.id)] = { lastWrongAt: Date.now() }; });
   s.questions.forEach(q => {
+    if (s.prefilled?.[q.id]) return;
+    if (isQuestionAnswered(q, s.answers[q.id])) {
+      markQuestionDone(q);
+    }
     if (knownQuestion(q)) {
       const ids = q.duplicateIds || [q.id];
       if (!q.variant && isCorrectAnswer(q, s.answers[q.id])) {

@@ -18,7 +18,8 @@ window.QuestionComponent = {
     const normAns = q.variant ? normalizeAnswer(q, rawAns) : null;
     const mainChosen = q.variant ? (normAns.main !== undefined ? [normAns.main] : []) : selectedIndexes(rawAns);
     const varChosen = q.variant ? (normAns.variant !== undefined ? [normAns.variant] : []) : [];
-    const reveal = s.submitted || (s.mode === 'study' && s.revealed?.[q.id]);
+    const isPrefilled = Boolean(s.prefilled?.[q.id]);
+    const reveal = s.submitted || isPrefilled || (s.mode === 'study' && s.revealed?.[q.id]);
 
     const resultClass = (index, targetCorrect, chosenArr) => {
       if (!reveal) return chosenArr.includes(index) ? 'selected' : '';
@@ -73,7 +74,7 @@ window.QuestionComponent = {
         ` : ''}
 
         ${s.mode === 'study' && !reveal ? `<button type="button" class="btn btn-primary check-answer" data-action="check-answer" ${canCheckStudy ? '' : 'disabled'}>Kiểm tra đáp án ${q.variant && normAns.variant === undefined ? '(Nên làm cả 2 phần)' : ''}</button>` : ''}
-        ${feedback(q, rawAns, reveal)}
+        ${feedback(q, rawAns, reveal, isPrefilled)}
       </article></div>
       <nav class="quiz-nav"><button type="button" class="btn btn-ghost" data-action="prev" ${s.current === 0 ? 'disabled' : ''}>← Câu trước</button><button type="button" class="btn btn-primary" data-action="next">${isLast ? 'Nộp bài' : 'Câu tiếp theo →'}</button></nav>`;
   }
